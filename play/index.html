@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#0b0f14">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Grimdark"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon.png"><link rel="icon" href="icon.png"><title>Grimdark</title>
+<style>html,body{margin:0;height:100%;background:#0b0f14;color:#dbe4ef;font:17px/1.45 -apple-system,system-ui,sans-serif}main{box-sizing:border-box;min-height:100%;max-width:390px;margin:auto;padding:24px;display:flex;flex-direction:column;justify-content:center;gap:14px}h1{font-size:24px;margin:0}p,ol{margin:0}ol{padding-left:22px}li{margin:6px 0}button,input{font:inherit;border-radius:6px;padding:13px;border:1px solid #33506e;width:100%;box-sizing:border-box}button{background:#2b5578;color:#fff}button.q{background:none;color:#9fb2c8}input{background:#121a24;color:#fff}small{color:#8fa1b5}#bar{height:6px;background:#1b2635;border-radius:3px}#bar i{display:block;height:100%;width:0;background:#4f93c9;border-radius:3px}</style>
+</head><body><main id="m"><p>Loading…</p></main>
+<script>
+(() => {
+  // Loads the scrambled game with the code from the link (the part after #), keeps a copy on the phone, and looks for newer versions.
+  const m = document.getElementById('m'), BOX = 'grimdark-game', KEY = 'grimdark-code', alone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+  const code = (s) => (String(s).match(/[A-Za-z0-9_-]{43}/) || [])[0];
+  let key = null, have = 0, busy = false;
+  const show = (html) => { m.innerHTML = html; };
+  const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const latest = async () => { const r = await fetch('latest.json?' + Date.now(), { cache: 'no-store' }); if (!r.ok) throw new Error('net'); return r.json(); };
+  const cached = async () => { try { const c = await caches.open(BOX), i = await c.match('info'), g = await c.match('game'); return i && g ? { info: await i.json(), box: await g.arrayBuffer() } : null; } catch { return null; } };
+  const keep = async (info, box) => { try { const c = await caches.open(BOX); await c.put('game', new Response(box)); await c.put('info', new Response(JSON.stringify(info))); return true; } catch { return false; } };
+  async function open(box) {
+    const b = new Uint8Array(box), z = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, key, b.slice(12));
+    return new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }
+  async function download(info, step) {
+    const r = await fetch(info.file); if (!r.ok) throw new Error('net');
+    if (!r.body || !step) return r.arrayBuffer();
+    const rd = r.body.getReader(), out = new Uint8Array(info.size); let n = 0;
+    for (;;) { const { done, value } = await rd.read(); if (done) break; if (n + value.length > out.length) throw new Error('net'); out.set(value, n); n += value.length; step(n / info.size); }
+    if (n !== info.size) throw new Error('net'); return out.buffer;
+  }
+  // Same calls the Android app answers, so the game's own "new version" message works here too.
+  async function check(loud) {
+    if (busy) return; busy = true; const tell = (s, i) => window.webwayUpdate && window.webwayUpdate(s, i || { version: 0, notes: '' });
+    try { const i = await latest(); if (i.version > have) { const b = await download(i); await open(b); if (await keep(i, b)) { have = i.version; tell('ready', i); } else if (loud) tell('bad'); } else if (loud) tell('none', i); } catch { if (loud) tell('bad'); } finally { busy = false; }
+  }
+  function play(html) {
+    window.AndroidApp = { started: () => check(false), checkUpdate: (l) => check(l), applyUpdate: () => location.reload() };
+    const head = ['apple-mobile-web-app-capable', 'mobile-web-app-capable'].map((n) => `<meta name="${n}" content="yes">`).join('') + '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta name="apple-mobile-web-app-title" content="Grimdark"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><link rel="apple-touch-icon" href="icon.png">';
+    const at = html.indexOf('<head>') + 6;
+    document.open(); document.write(html.slice(0, at) + head + html.slice(at)); document.close();
+    const save = () => { try { window.webway && window.webway.save(); } catch {} };
+    window.addEventListener('pagehide', save);
+    let lock; const awake = () => { if (document.visibilityState === 'visible') navigator.wakeLock?.request('screen').then((l) => { lock = l; }, () => {}); else save(); };
+    document.addEventListener('visibilitychange', awake); document.addEventListener('pointerup', awake, { once: true });
+    navigator.storage?.persist?.().catch(() => {});
+  }
+  function ask(why) {
+    show(`<h1>Grimdark</h1><p>${why}</p><input id="c" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Paste the full link here"><button id="g">Open</button>`);
+    document.getElementById('g').onclick = () => { const c = code(document.getElementById('c').value); if (c) { store.set(KEY, c); location.hash = c; location.reload(); } };
+  }
+  function install() {
+    return new Promise((ok) => { show('<h1>Put Grimdark on your Home Screen</h1><ol><li>Tap the Share button (a square with an arrow).</li><li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li><li>Open it from the new icon.</li></ol><p><small>Start from the icon, not here. The icon keeps its own save.</small></p><button class="q" id="g">Play in the browser anyway</button>'); document.getElementById('g').onclick = ok; });
+  }
+  (async () => {
+    if (!window.DecompressionStream || !crypto.subtle) return show('<h1>Update needed</h1><p>This needs iOS 16.4 or newer. Update your iPhone in Settings, General, Software Update.</p>');
+    const c = code(location.hash) || code(store.get(KEY) || ''); if (!c) return ask('This page needs the full private link you were sent.');
+    store.set(KEY, c); if (!code(location.hash)) history.replaceState(null, '', '#' + c); // the Home Screen icon remembers the whole link
+    try { key = await crypto.subtle.importKey('raw', bytes(c + '='), 'AES-GCM', false, ['decrypt']); } catch { return ask("That link doesn't look right."); }
+    navigator.serviceWorker?.register('sw.js').catch(() => {});
+    if (!alone && /iPhone|iPad|iPod/.test(navigator.userAgent)) await install();
+    let g = await cached(), html = null;
+    if (g) try { html = await open(g.box); have = g.info.version; } catch { g = null; }
+    if (!html) {
+      show('<h1>Grimdark</h1><p>Downloading the game…</p><div id="bar"><i></i></div><p><small>About 12 MB, only the first time.</small></p>'); let box, info;
+      try { info = await latest(); box = await download(info, (p) => { document.querySelector('#bar i').style.width = Math.round(p * 100) + '%'; }); } catch { show('<h1>No connection</h1><p>The game could not be downloaded.</p><button id="g">Try again</button>'); document.getElementById('g').onclick = () => location.reload(); return; }
+      try { html = await open(box); } catch { return ask("That link doesn't open the game. Paste the full private link."); }
+      have = info.version; await keep(info, box);
+    }
+    play(html);
+  })();
+})();
+</script></body></html>
